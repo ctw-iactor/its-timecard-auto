@@ -145,6 +145,12 @@ class ClientTests(FakeSiteTestCase):
         self.assertIn(punch.SESSION_COOKIE, c.http.cookies)
         c.logout()
 
+    def test_user_agent_is_fixed_chrome(self):
+        c = self.client()
+        self.assertEqual(c.http.headers["User-Agent"], punch.CHROME_USER_AGENT)
+        self.assertIn("Chrome/", c.http.headers["User-Agent"])
+        self.assertNotIn("its-timecard-auto", c.http.headers["User-Agent"])
+
     def test_wrong_password_raises(self):
         with self.assertRaises(punch.TimecardError):
             self.client(password="wrong").login()

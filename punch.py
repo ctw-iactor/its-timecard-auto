@@ -36,6 +36,12 @@ EXIT_REFUSED = 2             # outside the allowed time window
 
 SESSION_COOKIE = "authjs.session-token"
 
+# Fixed browser User-Agent, copied from the Chrome session that recorded the HAR files.
+CHROME_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+)
+
 log = logging.getLogger("punch")
 
 
@@ -52,7 +58,7 @@ class TimecardClient:
         self.password = password
         self.timeout = timeout
         self.http = requests.Session()
-        self.http.headers["User-Agent"] = "its-timecard-auto/1.0"
+        self.http.headers["User-Agent"] = CHROME_USER_AGENT
         self.referer = f"{self.base_url}/dashboard"
 
     def _url(self, path: str) -> str:
