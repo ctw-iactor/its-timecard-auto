@@ -68,6 +68,8 @@ class TimecardClient:
 
     def login(self) -> None:
         csrf = self._csrf_token()
+        # Do not follow redirects: the site answers with a Location header
+        # pointing at http://localhost:3000, which is not reachable from the Pi.
         r = self.http.post(
             self._url("/api/auth/callback/credentials"),
             data={
@@ -77,15 +79,12 @@ class TimecardClient:
                 "callbackUrl": self.referer,
             },
             timeout=self.timeout,
+            allow_redirects=False,
         )
-        r.raise_for_status()
-        # The site may answer with a redirect URL carrying "error=" on failure.
-        redirect = ""
-        try:
-            redirect = r.json().get("url", "")
-        except ValueError:
-            pass
-        if "error=" in redirect or SESSION_COOKIE not in self.http.cookies:
+        if r.status_code >= 400:
+            raise TimecardError(f"login request failed: HTTP {r.status_code}")
+        location = r.headers.get("Location", "")
+        if "error=" in location or SESSION_COOKIE not in self.http.cookies:
             raise TimecardError("login failed (check ITC_USER / ITC_PASSWORD)")
         log.info("login ok")
 
@@ -96,8 +95,10 @@ class TimecardClient:
             data={"csrfToken": csrf, "callbackUrl": self.referer},
             headers={"X-Auth-Return-Redirect": "1"},
             timeout=self.timeout,
+            allow_redirects=False,
         )
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise TimecardError(f"logout request failed: HTTP {r.status_code}")
         log.info("logout ok")
 
     def today_status(self) -> dict:

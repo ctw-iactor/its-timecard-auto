@@ -44,6 +44,14 @@ def make_handler(site):
             self.end_headers()
             self.wfile.write(data)
 
+        def _redirect(self, location, cookie=None):
+            self.send_response(302)
+            self.send_header("Location", location)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def _session_ok(self):
             cookie = self.headers.get("Cookie", "")
             return any(f"authjs.session-token={s}" in cookie for s in site.sessions)
@@ -64,14 +72,14 @@ def make_handler(site):
                 form = parse_qs(raw)
                 ok = form.get("id") == [GOOD_USER] and form.get("password") == [GOOD_PASS]
                 if not ok:
-                    return self._send(200, {"url": f"http://localhost:3000/login?error=CredentialsSignin"})
+                    return self._redirect("http://localhost:3000/login?error=CredentialsSignin")
                 token = "sess" + str(len(site.sessions) + 1)
                 site.sessions.add(token)
-                return self._send(200, {"url": "http://localhost:3000"},
-                                  cookie=f"authjs.session-token={token}; Path=/; HttpOnly")
+                return self._redirect("http://localhost:3000",
+                                      cookie=f"authjs.session-token={token}; Path=/; HttpOnly")
             if self.path == "/api/auth/signout":
-                return self._send(200, {"url": "http://localhost:3000/login"},
-                                  cookie="authjs.session-token=; Path=/; Max-Age=0")
+                return self._redirect("http://localhost:3000/login",
+                                      cookie="authjs.session-token=; Path=/; Max-Age=0")
             if self.path == "/api/punch":
                 if not self._session_ok():
                     return self._send(401, {"error": "unauthorized"})
@@ -128,6 +136,13 @@ class ClientTests(FakeSiteTestCase):
         site_time = c.punch("in")
         self.assertEqual(site_time, "上午09:02")
         self.assertEqual(self.site.punch_calls, [{"action": "in", "confirmEarly": False}])
+        c.logout()
+
+    def test_login_does_not_follow_redirect_to_localhost(self):
+        # The real site redirects to http://localhost:3000; following it fails on the Pi.
+        c = self.client()
+        c.login()  # would raise ConnectionError if the redirect were followed
+        self.assertIn(punch.SESSION_COOKIE, c.http.cookies)
         c.logout()
 
     def test_wrong_password_raises(self):
