@@ -1,0 +1,11 @@
+[Unit]
+Description=Punch out at 18:20-18:25 on weekdays (Asia/Taipei)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:20:00
+RandomizedDelaySec=300
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

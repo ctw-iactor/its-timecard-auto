@@ -1,0 +1,12 @@
+[Unit]
+Description=Punch out on the timecard site
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=its-timecard
+Group=its-timecard
+WorkingDirectory=/opt/its-timecard-auto
+EnvironmentFile=/etc/its-timecard-auto/env
+ExecStart=/opt/its-timecard-auto/venv/bin/python /opt/its-timecard-auto/punch.py out

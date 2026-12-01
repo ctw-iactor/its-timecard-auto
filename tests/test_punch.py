@@ -1,0 +1,215 @@
+"""Tests for punch.py against a fake server that mimics the timecard site."""
+
+import json
+import os
+import sys
+import threading
+import unittest
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import punch  # noqa: E402
+
+TZ = punch.TZ
+GOOD_USER = "alice"
+GOOD_PASS = "secret"
+
+
+class FakeSite:
+    """State shared by the fake HTTP handler."""
+
+    def __init__(self):
+        self.punch_in = None
+        self.punch_out = None
+        self.punch_calls = []
+        self.fail_next_punch = 0  # number of punch requests to answer with 500
+        self.sessions = set()
+
+
+def make_handler(site):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # keep test output quiet
+            pass
+
+        def _send(self, code, body, cookie=None):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _session_ok(self):
+            cookie = self.headers.get("Cookie", "")
+            return any(f"authjs.session-token={s}" in cookie for s in site.sessions)
+
+        def do_GET(self):
+            if self.path == "/api/auth/csrf":
+                return self._send(200, {"csrfToken": "tok123"})
+            if self.path == "/api/punch/today":
+                if not self._session_ok():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send(200, {"punchIn": site.punch_in, "punchOut": site.punch_out})
+            return self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length).decode()
+            if self.path == "/api/auth/callback/credentials":
+                form = parse_qs(raw)
+                ok = form.get("id") == [GOOD_USER] and form.get("password") == [GOOD_PASS]
+                if not ok:
+                    return self._send(200, {"url": f"http://localhost:3000/login?error=CredentialsSignin"})
+                token = "sess" + str(len(site.sessions) + 1)
+                site.sessions.add(token)
+                return self._send(200, {"url": "http://localhost:3000"},
+                                  cookie=f"authjs.session-token={token}; Path=/; HttpOnly")
+            if self.path == "/api/auth/signout":
+                return self._send(200, {"url": "http://localhost:3000/login"},
+                                  cookie="authjs.session-token=; Path=/; Max-Age=0")
+            if self.path == "/api/punch":
+                if not self._session_ok():
+                    return self._send(401, {"error": "unauthorized"})
+                body = json.loads(raw)
+                site.punch_calls.append(body)
+                if site.fail_next_punch > 0:
+                    site.fail_next_punch -= 1
+                    return self._send(500, {"error": "temporary"})
+                if body["action"] == "in":
+                    site.punch_in = "上午09:02"
+                    return self._send(200, {"time": "上午09:02"})
+                site.punch_out = "下午06:20"
+                return self._send(200, {"time": "下午06:20"})
+            return self._send(404, {"error": "not found"})
+
+    return Handler
+
+
+class FakeSiteTestCase(unittest.TestCase):
+    def setUp(self):
+        self.site = FakeSite()
+        self.server = HTTPServer(("127.0.0.1", 0), make_handler(self.site))
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def client(self, password=GOOD_PASS):
+        return punch.TimecardClient(self.base, GOOD_USER, password)
+
+
+def at(hour, minute, second=0, day=2):
+    return datetime(2026, 12, day, hour, minute, second, tzinfo=TZ)
+
+
+def fixed_clock(*times):
+    """Return a clock that yields the given times in order, then the last one."""
+    items = list(times)
+
+    def clock():
+        return items.pop(0) if len(items) > 1 else items[0]
+
+    return clock
+
+
+class ClientTests(FakeSiteTestCase):
+    def test_login_status_punch_logout_round_trip(self):
+        c = self.client()
+        c.login()
+        self.assertEqual(c.today_status(), {"punchIn": None, "punchOut": None})
+        site_time = c.punch("in")
+        self.assertEqual(site_time, "上午09:02")
+        self.assertEqual(self.site.punch_calls, [{"action": "in", "confirmEarly": False}])
+        c.logout()
+
+    def test_wrong_password_raises(self):
+        with self.assertRaises(punch.TimecardError):
+            self.client(password="wrong").login()
+
+    def test_status_requires_login(self):
+        with self.assertRaises(Exception):
+            self.client().today_status()
+
+
+class RunPunchTests(FakeSiteTestCase):
+    def test_punch_in_inside_window_succeeds(self):
+        c = self.client()
+        code = punch.run_punch(c, "in", clock=fixed_clock(at(9, 1)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_OK)
+        self.assertEqual(self.site.punch_in, "上午09:02")
+        self.assertEqual(len(self.site.punch_calls), 1)
+
+    def test_punch_in_before_0900_is_refused_and_never_sent(self):
+        c = self.client()
+        code = punch.run_punch(c, "in", clock=fixed_clock(at(8, 59, 59)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_REFUSED)
+        self.assertEqual(self.site.punch_calls, [])
+
+    def test_punch_out_after_2000_is_refused_as_deadline(self):
+        c = self.client()
+        code = punch.run_punch(c, "out", clock=fixed_clock(at(20, 0, 1)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_FAILED)
+        self.assertEqual(self.site.punch_calls, [])
+
+    def test_already_punched_is_skipped(self):
+        self.site.punch_in = "上午09:01"
+        c = self.client()
+        code = punch.run_punch(c, "in", clock=fixed_clock(at(9, 2)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_OK)
+        self.assertEqual(self.site.punch_calls, [])
+
+    def test_retry_after_temporary_failure_checks_status_again(self):
+        self.site.fail_next_punch = 1
+        c = self.client()
+        clock = fixed_clock(at(9, 0), at(9, 1), at(9, 2))
+        code = punch.run_punch(c, "in", clock=clock, sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_OK)
+        self.assertEqual(len(self.site.punch_calls), 2)  # first failed, second succeeded
+
+    def test_gives_up_when_retries_pass_the_deadline(self):
+        self.site.fail_next_punch = 99
+        c = self.client()
+        clock = fixed_clock(at(9, 0), at(9, 4), at(9, 9, 30), at(9, 10, 30))
+        code = punch.run_punch(c, "in", clock=clock, sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_FAILED)
+
+    def test_punch_out_inside_window_succeeds(self):
+        c = self.client()
+        code = punch.run_punch(c, "out", clock=fixed_clock(at(18, 21)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_OK)
+        self.assertEqual(self.site.punch_out, "下午06:20")
+
+    def test_logout_runs_even_when_punch_fails(self):
+        self.site.fail_next_punch = 1
+        c = self.client()
+        logouts = []
+        original = c.logout
+
+        def spy_logout():
+            logouts.append(True)
+            original()
+
+        c.logout = spy_logout
+        punch.run_punch(c, "in", clock=fixed_clock(at(9, 0), at(9, 10, 30)), sleep=lambda s: None)
+        self.assertTrue(logouts)
+
+
+class TimeParsingTests(unittest.TestCase):
+    def test_parse_morning_and_afternoon(self):
+        self.assertEqual(punch.parse_site_time("上午09:02").hour, 9)
+        self.assertEqual(punch.parse_site_time("下午06:20").hour, 18)
+        self.assertEqual(punch.parse_site_time("下午12:05").hour, 12)
+        self.assertEqual(punch.parse_site_time("上午12:05").hour, 0)
+        self.assertIsNone(punch.parse_site_time(""))
+
+
+if __name__ == "__main__":
+    unittest.main()

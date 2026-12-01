@@ -1,0 +1,38 @@
+# its-timecard-auto
+
+Automatic punch in / punch out for the it-smart-timecard site, run on a Raspberry Pi
+(Debian 13) with systemd timers.
+
+| Job | When (Mon-Fri, Asia/Taipei) | Random delay | Rules |
+|---|---|---|---|
+| `timecard-in` | 09:00 | 0-180 s | Never sent before 09:00. Retries stop at 09:10. |
+| `timecard-out` | 18:20 | 0-300 s | Must be sent before 20:00. |
+
+Each run logs in, checks today's status (skips if already punched), punches, then logs out.
+
+## Commands
+
+    python punch.py check   # login, read today's status, logout. Never punches.
+    python punch.py in      # punch in (only inside the allowed window)
+    python punch.py out     # punch out (only before 20:00)
+
+## Tests
+
+    python3 -m unittest discover -s tests -v
+
+## Install on the Pi (summary)
+
+1. `sudo useradd --system --home /opt/its-timecard-auto --shell /usr/sbin/nologin its-timecard`
+2. Clone to `/opt/its-timecard-auto`, create the venv, `pip install -r requirements.txt`.
+3. Create `/etc/its-timecard-auto/env` from `config.example.env` (root:its-timecard, mode 640).
+4. Copy `systemd/*` to `/etc/systemd/system/`, then `sudo systemctl daemon-reload`.
+5. Set the timezone: `sudo timedatectl set-timezone Asia/Taipei`.
+6. Test with `check` before enabling the timers, then enable them:
+   `sudo systemctl enable --now timecard-in.timer timecard-out.timer`
+
+Logs: `journalctl -u timecard-in.service -u timecard-out.service`
+
+## Security
+
+- Credentials are only in `/etc/its-timecard-auto/env`, never in git.
+- The site uses plain HTTP on the LAN, so the password travels unencrypted on the LAN.
