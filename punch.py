@@ -27,6 +27,7 @@ TZ = ZoneInfo("Asia/Taipei")
 
 IN_EARLIEST = dtime(9, 0)    # punch-in is never sent before this time
 IN_DEADLINE = dtime(9, 10)   # punch-in retries stop at this time
+OUT_EARLIEST = dtime(18, 20)  # punch-out is never sent before this time
 OUT_DEADLINE = dtime(20, 0)  # punch-out must be sent before this time
 RETRY_INTERVAL = 60          # seconds between attempts
 
@@ -156,6 +157,9 @@ def run_punch(client: TimecardClient, action: str, clock=None, sleep=time.sleep)
         now = clock()
         if action == "in" and now.time() < IN_EARLIEST:
             log.error("refused: punch-in before 09:00 (now %s)", now.strftime("%H:%M:%S"))
+            return EXIT_REFUSED
+        if action == "out" and now.time() < OUT_EARLIEST:
+            log.error("refused: punch-out before 18:20 (now %s)", now.strftime("%H:%M:%S"))
             return EXIT_REFUSED
         if now.time() > deadline:
             log.error("gave up: past the %s deadline without punching", deadline.strftime("%H:%M"))

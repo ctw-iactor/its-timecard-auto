@@ -174,6 +174,18 @@ class RunPunchTests(FakeSiteTestCase):
         self.assertEqual(code, punch.EXIT_REFUSED)
         self.assertEqual(self.site.punch_calls, [])
 
+    def test_punch_out_before_1820_is_refused_and_never_sent(self):
+        c = self.client()
+        code = punch.run_punch(c, "out", clock=fixed_clock(at(11, 27)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_REFUSED)
+        self.assertEqual(self.site.punch_calls, [])
+
+    def test_punch_out_at_1819_is_refused_and_never_sent(self):
+        c = self.client()
+        code = punch.run_punch(c, "out", clock=fixed_clock(at(18, 19, 59)), sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_REFUSED)
+        self.assertEqual(self.site.punch_calls, [])
+
     def test_punch_out_after_2000_is_refused_as_deadline(self):
         c = self.client()
         code = punch.run_punch(c, "out", clock=fixed_clock(at(20, 0, 1)), sleep=lambda s: None)
