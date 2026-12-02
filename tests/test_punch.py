@@ -192,6 +192,22 @@ class RunPunchTests(FakeSiteTestCase):
         self.assertEqual(code, punch.EXIT_FAILED)
         self.assertEqual(self.site.punch_calls, [])
 
+    def test_random_pause_between_5_and_8_seconds_before_punch(self):
+        pauses = []
+        c = self.client()
+        code = punch.run_punch(c, "in", clock=fixed_clock(at(9, 1)), sleep=pauses.append)
+        self.assertEqual(code, punch.EXIT_OK)
+        self.assertEqual(len(pauses), 1)
+        self.assertTrue(punch.PRE_PUNCH_MIN <= pauses[0] <= punch.PRE_PUNCH_MAX)
+        self.assertEqual(len(self.site.punch_calls), 1)
+
+    def test_deadline_passed_during_pause_means_no_punch(self):
+        c = self.client()
+        clock = fixed_clock(at(9, 9, 58), at(9, 10, 1))
+        code = punch.run_punch(c, "in", clock=clock, sleep=lambda s: None)
+        self.assertEqual(code, punch.EXIT_FAILED)
+        self.assertEqual(self.site.punch_calls, [])
+
     def test_already_punched_is_skipped(self):
         self.site.punch_in = "上午09:01"
         c = self.client()

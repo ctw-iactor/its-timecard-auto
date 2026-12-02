@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import random
 import re
 import sys
 import time
@@ -30,6 +31,8 @@ IN_DEADLINE = dtime(9, 10)   # punch-in retries stop at this time
 OUT_EARLIEST = dtime(18, 20)  # punch-out is never sent before this time
 OUT_DEADLINE = dtime(20, 0)  # punch-out must be sent before this time
 RETRY_INTERVAL = 60          # seconds between attempts
+PRE_PUNCH_MIN = 5.0          # random pause before sending the punch (seconds)
+PRE_PUNCH_MAX = 8.0
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -172,6 +175,12 @@ def run_punch(client: TimecardClient, action: str, clock=None, sleep=time.sleep)
                 if already_done(status, action):
                     log.info("already punched %s today (%s), skipping", action, status)
                     return EXIT_OK
+                delay = random.uniform(PRE_PUNCH_MIN, PRE_PUNCH_MAX)
+                log.info("waiting %.1f s before punching", delay)
+                sleep(delay)
+                if clock().time() > deadline:
+                    log.error("gave up: the %s deadline passed during the pause", deadline.strftime("%H:%M"))
+                    return EXIT_FAILED
                 site_time = client.punch(action)
                 parsed = parse_site_time(site_time)
                 log.info("punched %s, site time %s", action, site_time)
