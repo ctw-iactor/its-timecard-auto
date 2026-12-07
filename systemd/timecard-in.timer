@@ -1,6 +1,6 @@
 [Unit]
-After=time-sync.target
-Wants=time-sync.target
+After=chrony-wait.service
+Wants=chrony-wait.service
 Description=Punch in at 09:00-09:03 on weekdays (Asia/Taipei)
 
 [Timer]

@@ -16,11 +16,12 @@ def load(name):
 
 
 class TimerUnitTests(unittest.TestCase):
-    def test_timers_wait_for_time_sync(self):
+    def test_timers_wait_for_chrony_sync(self):
+        # chrony-wait.service runs "chronyc waitsync" and is pulled in by Wants=.
         for name in ("timecard-in.timer", "timecard-out.timer"):
             unit = load(name)
-            self.assertEqual(unit.get("Unit", "After"), "time-sync.target", name)
-            self.assertEqual(unit.get("Unit", "Wants"), "time-sync.target", name)
+            self.assertEqual(unit.get("Unit", "After"), "chrony-wait.service", name)
+            self.assertEqual(unit.get("Unit", "Wants"), "chrony-wait.service", name)
 
     def test_timers_do_not_catch_up_missed_runs(self):
         for name in ("timecard-in.timer", "timecard-out.timer"):
