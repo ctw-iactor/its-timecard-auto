@@ -2,12 +2,18 @@
 
 import json
 import os
+import shutil
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
+
+import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -27,6 +33,7 @@ class FakeSite:
         self.punch_calls = []
         self.fail_next_punch = 0  # number of punch requests to answer with 500
         self.sessions = set()
+        self.cookie_name = "authjs.session-token"  # set to __Secure- for HTTPS tests
 
 
 def make_handler(site):
@@ -54,7 +61,7 @@ def make_handler(site):
 
         def _session_ok(self):
             cookie = self.headers.get("Cookie", "")
-            return any(f"authjs.session-token={s}" in cookie for s in site.sessions)
+            return any(f"{site.cookie_name}={s}" in cookie for s in site.sessions)
 
         def do_GET(self):
             if self.path == "/api/auth/csrf":
@@ -76,7 +83,7 @@ def make_handler(site):
                 token = "sess" + str(len(site.sessions) + 1)
                 site.sessions.add(token)
                 return self._redirect("http://localhost:3000",
-                                      cookie=f"authjs.session-token={token}; Path=/; HttpOnly")
+                                      cookie=f"{site.cookie_name}={token}; Path=/; HttpOnly")
             if self.path == "/api/auth/signout":
                 return self._redirect("http://localhost:3000/login",
                                       cookie="authjs.session-token=; Path=/; Max-Age=0")
@@ -258,6 +265,147 @@ class TimeParsingTests(unittest.TestCase):
         self.assertEqual(punch.parse_site_time("下午12:05").hour, 12)
         self.assertEqual(punch.parse_site_time("上午12:05").hour, 0)
         self.assertIsNone(punch.parse_site_time(""))
+
+
+class TlsConfigTests(unittest.TestCase):
+    """The TLS settings are applied to the session (no network needed)."""
+
+    def test_ca_bundle_is_used_for_verification(self):
+        c = punch.TimecardClient("https://192.168.1.13", "u", "p", ca_bundle="/etc/x/ca.pem")
+        self.assertEqual(c.http.verify, "/etc/x/ca.pem")
+
+    def test_tls_hostname_is_checked_instead_of_ip(self):
+        c = punch.TimecardClient("https://192.168.1.13", "u", "p", tls_hostname="it-smart.tw")
+        adapter = c.http.get_adapter("https://192.168.1.13")
+        self.assertEqual(adapter.poolmanager.connection_pool_kw["assert_hostname"], "it-smart.tw")
+
+    def test_without_tls_hostname_no_override_is_set(self):
+        c = punch.TimecardClient("https://192.168.1.13", "u", "p")
+        adapter = c.http.get_adapter("https://192.168.1.13")
+        self.assertNotIn("assert_hostname", adapter.poolmanager.connection_pool_kw)
+
+    def test_load_refuses_plain_http(self):
+        env = {"ITC_BASE_URL": "http://192.168.1.13", "ITC_USER": "u", "ITC_PASSWORD": "p"}
+        old = dict(os.environ)
+        try:
+            os.environ.update(env)
+            with self.assertRaises(SystemExit):
+                punch.load_client_from_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is needed to create a test certificate")
+class TlsRoundTripTests(unittest.TestCase):
+    """A real local HTTPS server with a self-signed certificate for it-smart.tw."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.cert = os.path.join(cls.tmp, "cert.pem")
+        key = os.path.join(cls.tmp, "key.pem")
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", key, "-out", cls.cert, "-days", "1",
+                "-subj", "/CN=it-smart.tw",
+                "-addext", "subjectAltName=DNS:it-smart.tw",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        cls.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.ctx.load_cert_chain(cls.cert, key)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.site = FakeSite()
+        self.site.cookie_name = "__Secure-authjs.session-token"
+        self.server = HTTPServer(("127.0.0.1", 0), make_handler(self.site))
+        self.server.socket = self.ctx.wrap_socket(self.server.socket, server_side=True)
+        self.base = f"https://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_pinned_ca_and_name_login_status_logout(self):
+        c = punch.TimecardClient(self.base, GOOD_USER, GOOD_PASS,
+                                 ca_bundle=self.cert, tls_hostname="it-smart.tw")
+        c.login()  # also checks the __Secure- cookie name
+        self.assertEqual(c.today_status(), {"punchIn": None, "punchOut": None})
+        c.logout()
+
+    def test_wrong_name_is_rejected(self):
+        c = punch.TimecardClient(self.base, GOOD_USER, GOOD_PASS,
+                                 ca_bundle=self.cert, tls_hostname="evil.example")
+        with self.assertRaises(requests.exceptions.SSLError):
+            c.login()
+        self.assertEqual(self.site.punch_calls, [])
+
+    def test_untrusted_certificate_is_rejected_without_ca_bundle(self):
+        c = punch.TimecardClient(self.base, GOOD_USER, GOOD_PASS, tls_hostname="it-smart.tw")
+        with self.assertRaises(requests.exceptions.SSLError):
+            c.login()
+
+
+def _openssl(*args):
+    subprocess.run(["openssl", *args], check=True, capture_output=True)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is needed to create a test certificate")
+class PinnedLeafTests(unittest.TestCase):
+    """Like the real site: a leaf certificate signed by an internal CA, pinned as a file.
+
+    The server sends only the leaf, so the pinned file is the leaf certificate itself.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        t = cls.tmp
+        ca_key, ca_cert = os.path.join(t, "ca.key"), os.path.join(t, "ca.pem")
+        leaf_key, leaf_csr = os.path.join(t, "leaf.key"), os.path.join(t, "leaf.csr")
+        cls.leaf_cert = os.path.join(t, "leaf.pem")
+        ext = os.path.join(t, "ext.cnf")
+        with open(ext, "w") as f:
+            f.write("subjectAltName=DNS:it-smart.tw\n")
+        _openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca_key,
+                 "-out", ca_cert, "-days", "1", "-subj", "/CN=Test-Internal-CA")
+        _openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", leaf_key,
+                 "-out", leaf_csr, "-subj", "/CN=it-smart.tw")
+        _openssl("x509", "-req", "-in", leaf_csr, "-CA", ca_cert, "-CAkey", ca_key,
+                 "-CAcreateserial", "-out", cls.leaf_cert, "-days", "1", "-extfile", ext)
+        cls.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.ctx.load_cert_chain(cls.leaf_cert, leaf_key)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.site = FakeSite()
+        self.server = HTTPServer(("127.0.0.1", 0), make_handler(self.site))
+        self.server.socket = self.ctx.wrap_socket(self.server.socket, server_side=True)
+        self.base = f"https://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_pinned_leaf_file_is_enough(self):
+        c = punch.TimecardClient(self.base, GOOD_USER, GOOD_PASS,
+                                 ca_bundle=self.leaf_cert, tls_hostname="it-smart.tw")
+        c.login()
+        c.logout()
 
 
 if __name__ == "__main__":

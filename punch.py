@@ -7,7 +7,10 @@ Usage:
     punch.py check   # login, read today's status, logout. Never punches.
 
 Settings come from environment variables (see config.example.env):
-    ITC_BASE_URL, ITC_USER, ITC_PASSWORD
+    ITC_BASE_URL       https://<ip-or-host> (plain http is refused)
+    ITC_CA_BUNDLE      PEM file that trusts the site's certificate (optional)
+    ITC_TLS_HOSTNAME   name the certificate must match, e.g. it-smart.tw (optional)
+    ITC_USER, ITC_PASSWORD
 """
 
 from __future__ import annotations
@@ -17,12 +20,14 @@ import logging
 import os
 import random
 import re
+import ssl
 import sys
 import time
 from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
+from requests.adapters import HTTPAdapter
 
 TZ = ZoneInfo("Asia/Taipei")
 
@@ -38,7 +43,9 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2             # outside the allowed time window
 
-SESSION_COOKIE = "authjs.session-token"
+# NextAuth uses the __Secure- prefix when the site is served over HTTPS.
+SESSION_COOKIES = ("authjs.session-token", "__Secure-authjs.session-token")
+SESSION_COOKIE = SESSION_COOKIES[0]  # kept for backwards compatibility
 
 # Fixed browser User-Agent, copied from the Chrome session that recorded the HAR files.
 CHROME_USER_AGENT = (
@@ -53,16 +60,53 @@ class TimecardError(Exception):
     """Raised when the site does not behave as expected."""
 
 
+class _PinnedHostAdapter(HTTPAdapter):
+    """Verify the site certificate against a pinned file and a fixed name.
+
+    - The Pi connects to the address in ITC_BASE_URL, but the certificate is issued
+      for it-smart.tw, so the name check uses hostname instead of the IP.
+    - The pinned file is the site's own (leaf) certificate, which is not a root CA.
+      VERIFY_X509_PARTIAL_CHAIN lets OpenSSL accept it as the trust anchor, so only
+      that exact certificate is trusted.
+    """
+
+    def __init__(self, hostname: str, ca_bundle: str | None = None, **kwargs):
+        self.hostname = hostname
+        self.ca_bundle = ca_bundle
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs["assert_hostname"] = self.hostname
+        if self.ca_bundle:
+            ctx = ssl.create_default_context(cafile=self.ca_bundle)
+            ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+            pool_kwargs["ssl_context"] = ctx
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
 class TimecardClient:
     """Talks to the timecard site with the same calls the web page makes."""
 
-    def __init__(self, base_url: str, user: str, password: str, timeout: float = 15.0):
+    def __init__(
+        self,
+        base_url: str,
+        user: str,
+        password: str,
+        timeout: float = 15.0,
+        ca_bundle: str | None = None,
+        tls_hostname: str | None = None,
+    ):
         self.base_url = base_url.rstrip("/")
         self.user = user
         self.password = password
         self.timeout = timeout
         self.http = requests.Session()
         self.http.headers["User-Agent"] = CHROME_USER_AGENT
+        if ca_bundle:
+            # Trust only this file (never disable verification).
+            self.http.verify = ca_bundle
+        if tls_hostname:
+            self.http.mount("https://", _PinnedHostAdapter(tls_hostname, ca_bundle=ca_bundle))
         self.referer = f"{self.base_url}/dashboard"
 
     def _url(self, path: str) -> str:
@@ -94,7 +138,8 @@ class TimecardClient:
         if r.status_code >= 400:
             raise TimecardError(f"login request failed: HTTP {r.status_code}")
         location = r.headers.get("Location", "")
-        if "error=" in location or SESSION_COOKIE not in self.http.cookies:
+        has_session = any(name in self.http.cookies for name in SESSION_COOKIES)
+        if "error=" in location or not has_session:
             raise TimecardError("login failed (check ITC_USER / ITC_PASSWORD)")
         log.info("login ok")
 
@@ -217,12 +262,19 @@ def run_check(client: TimecardClient) -> int:
 
 
 def load_client_from_env() -> TimecardClient:
-    base = os.environ.get("ITC_BASE_URL", "http://192.168.1.13")
+    base = os.environ.get("ITC_BASE_URL", "https://192.168.1.13")
     user = os.environ.get("ITC_USER", "")
     password = os.environ.get("ITC_PASSWORD", "")
+    ca_bundle = os.environ.get("ITC_CA_BUNDLE") or None
+    tls_hostname = os.environ.get("ITC_TLS_HOSTNAME") or None
     if not user or not password:
         raise SystemExit("ITC_USER and ITC_PASSWORD must be set (see config.example.env)")
-    return TimecardClient(base, user, password)
+    # The password must never be sent over plain HTTP.
+    if not base.startswith("https://"):
+        raise SystemExit("ITC_BASE_URL must start with https:// (plain HTTP is refused)")
+    if ca_bundle and not os.path.isfile(ca_bundle):
+        raise SystemExit(f"ITC_CA_BUNDLE file not found: {ca_bundle}")
+    return TimecardClient(base, user, password, ca_bundle=ca_bundle, tls_hostname=tls_hostname)
 
 
 def main(argv: list[str] | None = None) -> int:

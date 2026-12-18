@@ -35,4 +35,18 @@ Logs: `journalctl -u timecard-in.service -u timecard-out.service`
 ## Security
 
 - Credentials are only in `/etc/its-timecard-auto/env`, never in git.
-- The site uses plain HTTP on the LAN, so the password travels unencrypted on the LAN.
+- The site uses HTTPS with a certificate issued by an internal CA. The server sends only
+  its own certificate, so the Pi pins that certificate in `ITC_CA_BUNDLE`
+  (`/etc/its-timecard-auto/itc-site.pem`). The name is checked against `ITC_TLS_HOSTNAME`.
+- The program refuses plain `http://` URLs and never disables certificate verification.
+- Trust-on-first-use: the pinned certificate was not confirmed out of band, so check
+  its SHA-256 fingerprint against the browser before relying on it. When the site
+  renews its certificate, `check` will fail until the pinned file is replaced.
+
+### Pinning the site certificate (on the Pi)
+
+    echo | openssl s_client -connect 192.168.1.13:443 -servername it-smart.tw 2>/dev/null \
+      | openssl x509 -outform PEM | sudo tee /etc/its-timecard-auto/itc-site.pem >/dev/null
+    sudo chown root:its-timecard /etc/its-timecard-auto/itc-site.pem
+    sudo chmod 644 /etc/its-timecard-auto/itc-site.pem
+    openssl x509 -in /etc/its-timecard-auto/itc-site.pem -noout -fingerprint -sha256
