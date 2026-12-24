@@ -10,6 +10,12 @@ Automatic punch in / punch out for the it-smart-timecard site, run on a Raspberr
 
 Each run logs in, checks today's status (skips if already punched), punches, then logs out.
 
+National holidays are skipped before any login. The dates come from `holidays.txt`
+(copy it to `/etc/its-timecard-auto/holidays.txt` and set `ITC_HOLIDAYS_FILE`).
+2026 is filled in from news reports and must be checked against the official DGPA
+calendar. Add each new year from the CSV with
+`python3 scripts/holidays/dgpa_csv_to_holidays.py <csv> >> holidays.txt`.
+
 ## Commands
 
     python punch.py check   # login, read today's status, logout. Never punches.

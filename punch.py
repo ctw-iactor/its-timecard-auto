@@ -10,6 +10,7 @@ Settings come from environment variables (see config.example.env):
     ITC_BASE_URL       https://<ip-or-host> (plain http is refused)
     ITC_CA_BUNDLE      PEM file that trusts the site's certificate (optional)
     ITC_TLS_HOSTNAME   name the certificate must match, e.g. it-smart.tw (optional)
+    ITC_HOLIDAYS_FILE  file with national-holiday dates, one YYYY-MM-DD per line (optional)
     ITC_USER, ITC_PASSWORD
 """
 
@@ -23,7 +24,7 @@ import re
 import ssl
 import sys
 import time
-from datetime import datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
@@ -196,13 +197,47 @@ def already_done(status: dict, action: str) -> bool:
     return bool(status.get(key))
 
 
-def run_punch(client: TimecardClient, action: str, clock=None, sleep=time.sleep) -> int:
+def load_holidays(path: str | None) -> frozenset[date]:
+    """Read national-holiday dates (one YYYY-MM-DD per line, '#' starts a comment).
+
+    A missing file is logged as a warning and treated as "no holidays", so a bad
+    file path never silently stops punching without a message in the journal.
+    """
+    if not path:
+        return frozenset()
+    if not os.path.isfile(path):
+        log.warning("holiday file not found (%s); punching without holiday checks", path)
+        return frozenset()
+    days = set()
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            token = line.split("#", 1)[0].strip()
+            if not token:
+                continue
+            try:
+                days.add(date.fromisoformat(token))
+            except ValueError:
+                log.warning("ignored invalid holiday line in %s: %r", path, line.strip())
+    return frozenset(days)
+
+
+def run_punch(
+    client: TimecardClient,
+    action: str,
+    clock=None,
+    sleep=time.sleep,
+    holidays: frozenset[date] = frozenset(),
+) -> int:
     """Punch once, retrying inside the allowed window. Returns an exit code."""
     clock = clock or (lambda: datetime.now(TZ))
     deadline = IN_DEADLINE if action == "in" else OUT_DEADLINE
 
     while True:
         now = clock()
+        if now.date() in holidays:
+            # Skipped on purpose: exit 0 so systemd does not mark the timer as failed.
+            log.info("skipped: %s is a national holiday, no punch sent", now.date().isoformat())
+            return EXIT_OK
         if action == "in" and now.time() < IN_EARLIEST:
             log.error("refused: punch-in before 09:00 (now %s)", now.strftime("%H:%M:%S"))
             return EXIT_REFUSED
@@ -295,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             log.error("check failed: %s", exc)
             return EXIT_FAILED
-    return run_punch(client, args.command)
+    holidays = load_holidays(os.environ.get("ITC_HOLIDAYS_FILE") or None)
+    return run_punch(client, args.command, holidays=holidays)
 
 
 if __name__ == "__main__":
