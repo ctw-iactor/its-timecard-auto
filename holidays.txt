@@ -20,8 +20,8 @@
 2026-10-26  # 臺灣光復節（補假）
 2026-12-25  # 行憲紀念日
 
-# 2027 (116年) — derived from 人事總處 announcement (2026-05-21) reports + 補假 rules.
-# Not yet checked against the official DGPA CSV; 17 weekday days matches the announced count.
+# 2027 (116年) — verified against the official 人事總處 CSV (116年中華民國政府行政機關辦公日曆表), 2026-12-28.
+# All 17 weekday holidays match exactly.
 2027-01-01  # 開國紀念日
 2027-02-04  # 農曆春節（小年夜）
 2027-02-05  # 農曆春節（除夕）
