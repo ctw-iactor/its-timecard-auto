@@ -43,6 +43,9 @@ journalctl --flush
 # 7. 重新載入 systemd（單元已還原，但不啟用）
 systemctl daemon-reload
 
+# 7b. 憑證必須存在（ITC_CA_BUNDLE 指向它），否則 check 會失敗
+test -f /etc/its-timecard-auto/itc-site.pem || { echo '缺少 /etc/its-timecard-auto/itc-site.pem，中止'; exit 1; }
+
 # 8. 健康檢查：登入、讀取狀態、登出，不打卡
 runuser -u its-timecard -- bash -c \
   'set -a; . /etc/its-timecard-auto/env; set +a; /opt/its-timecard-auto/venv/bin/python /opt/its-timecard-auto/punch.py check'

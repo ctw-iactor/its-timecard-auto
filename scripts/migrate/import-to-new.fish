@@ -41,7 +41,7 @@ scp -q $work/bundle.tar.gz $here/remote-import.sh $new_host:$remote_dir/
 or begin; echo "上傳失敗。"; rm -rf $work; exit 1; end
 rm -rf $work
 
-ssh -t $new_host "sudo bash $remote_dir/remote-import.sh $remote_dir/bundle.tar.gz; sudo rm -rf $remote_dir"
+ssh -t $new_host "sudo bash $remote_dir/remote-import.sh $remote_dir/bundle.tar.gz; rc=\$?; sudo rm -rf $remote_dir; exit \$rc"
 or begin; echo "新 Pi 還原或檢查失敗。timer 未啟用，可以安全重試。"; exit 1; end
 
 echo "== 4/4 完成。請確認上方 check 輸出為 login ok / logout ok，再執行 cutover.fish。"

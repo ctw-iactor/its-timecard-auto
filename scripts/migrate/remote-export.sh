@@ -17,7 +17,8 @@ tar -czf "$OUT_DIR/bundle.tar.gz" \
   etc/systemd/system/timecard-out.service \
   etc/systemd/system/timecard-out.timer \
   etc/systemd/journald.conf.d/persistent.conf \
-  etc/its-timecard-auto/env
+  etc/its-timecard-auto/env \
+  etc/its-timecard-auto/itc-site.pem
 
 journalctl -u timecard-in -u timecard-out --no-pager > "$OUT_DIR/journal-summary.txt" || true
 systemctl list-timers --all | grep timecard > "$OUT_DIR/timers.txt" || true
