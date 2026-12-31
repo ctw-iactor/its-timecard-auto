@@ -45,6 +45,7 @@ systemctl daemon-reload
 
 # 7b. 憑證必須存在（ITC_CA_BUNDLE 指向它），否則 check 會失敗
 test -f /etc/its-timecard-auto/itc-site.pem || { echo '缺少 /etc/its-timecard-auto/itc-site.pem，中止'; exit 1; }
+test -f /etc/its-timecard-auto/holidays.txt || { echo '缺少 /etc/its-timecard-auto/holidays.txt，中止'; exit 1; }
 
 # 8. 健康檢查：登入、讀取狀態、登出，不打卡
 runuser -u its-timecard -- bash -c \
